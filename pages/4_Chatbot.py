@@ -36,7 +36,7 @@ retriever_fn, load_error = _load_retriever()
 if load_error:
     st.error(
         f"Knowledge base unavailable: {load_error}\n\n"
-        "Run `python src/rag/ingest.py` to build the vector index first."
+        "Run `python -m src.rag.ingest` to build the vector index first."
     )
     st.stop()
 

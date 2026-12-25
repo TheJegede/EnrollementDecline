@@ -1,9 +1,12 @@
-"""Demographic forecasting — Phase 2 (Prophet primary, SARIMA benchmark).
+"""Demographic forecasting — Phase 2.
 
-Train on 1980-2017, test on 2018-2023, project to 2035 with 80% and 95% CIs.
+Primary model: damped recent trend. Benchmarks: repeat-last-value, SARIMA, Prophet.
+Scored on actual 2018-2023 data after training on 1980-2017, then refitted through
+2023 to project to 2035 with 80% and 95% intervals.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import warnings
@@ -22,6 +25,11 @@ TRAIN_END = 2017
 TEST_START = 2018
 TEST_END = 2023
 HORIZON_END = 2035
+
+TREND_YEARS = 3  # recent years averaged for the trend
+DAMPING = 0.8  # share of the trend kept each further year
+BACKTEST_FIRST_ORIGIN = 1991
+BACKTEST_HORIZON = 6
 
 # IPEDS EFFY column names for race/ethnicity totals
 RACE_COLS: dict[str, str] = {
@@ -87,34 +95,32 @@ def _parse_nces_table(
     )
 
 
-def load_total_enrollment(start_year: int = 1980) -> pd.DataFrame:
-    """Parse NCES 303.10 → annual total degree-granting enrollment.
-
-    Columns: year (int), enrollment (float), is_projected (bool).
-    Gaps in the year range are filled by linear interpolation.
-    """
-    df = _parse_nces_table(NCES_DIR / "tabn303.10.xls", 0, 1, "enrollment")
-    df = df[df["year"] >= start_year].copy()
-    # Ensure continuous year range (interpolate any gaps)
+def _load_series(file_name: str, value_name: str, start_year: int) -> pd.DataFrame:
+    """Continuous annual series from start_year; gaps filled by linear interpolation."""
+    df = _parse_nces_table(NCES_DIR / file_name, 0, 1, value_name)
+    df = df[df["year"] >= start_year]
     full = pd.DataFrame({"year": range(int(df["year"].min()), int(df["year"].max()) + 1)})
     df = full.merge(df, on="year", how="left")
-    df["enrollment"] = df["enrollment"].interpolate(method="linear")
-    df["is_projected"] = df["year"] >= 2021
-    return df.reset_index(drop=True)
+    df[value_name] = df[value_name].interpolate(method="linear")
+    return df
+
+
+def load_total_enrollment(start_year: int = 1980) -> pd.DataFrame:
+    """NCES 303.10 (2024 edition): actual total fall enrollment through 2023."""
+    return _load_series("tabn303.10.xlsx", "enrollment", start_year)
 
 
 def load_hs_graduates(start_year: int = 1986) -> pd.DataFrame:
-    """Parse NCES 219.10 → annual total high school graduates.
+    """NCES 219.10 (2024 edition): high school graduates through 2022-23.
 
-    Columns: year (int), hs_graduates (float), is_projected (bool).
+    NCES counted 2012-13, 2018-19 and 2022-23 and estimated the years between them.
     """
-    df = _parse_nces_table(NCES_DIR / "tabn219.10.xls", 0, 1, "hs_graduates")
-    df = df[df["year"] >= start_year].copy()
-    full = pd.DataFrame({"year": range(int(df["year"].min()), int(df["year"].max()) + 1)})
-    df = full.merge(df, on="year", how="left")
-    df["hs_graduates"] = df["hs_graduates"].interpolate(method="linear")
-    df["is_projected"] = df["year"] >= 2022
-    return df.reset_index(drop=True)
+    return _load_series("tabn219.10.xlsx", "hs_graduates", start_year)
+
+
+def load_hs_graduate_projections() -> pd.DataFrame:
+    """NCES's own projection of high school graduates, 2023-24 to 2031-32."""
+    return _load_series("tabn219.10_projected.xlsx", "nces_projection", 2024)
 
 
 def load_ipeds_race_enrollment() -> pd.DataFrame:
@@ -209,203 +215,143 @@ def _mape(actual: np.ndarray, predicted: np.ndarray) -> float:
     return float(np.mean(np.abs((actual[mask] - predicted[mask]) / actual[mask])) * 100)
 
 
-def _rmse(actual: np.ndarray, predicted: np.ndarray) -> float:
-    return float(np.sqrt(np.mean((actual - predicted) ** 2)))
+def damped_trend(series: np.ndarray, steps: int) -> np.ndarray:
+    """Last value plus the average recent yearly change, fading by DAMPING each year."""
+    values = np.asarray(series, dtype=float)
+    slope = (values[-1] - values[-1 - TREND_YEARS]) / TREND_YEARS
+    return values[-1] + slope * np.cumsum(DAMPING ** np.arange(1, steps + 1))
 
 
-def _direction_acc(actual: np.ndarray, predicted: np.ndarray) -> float:
-    return float(np.mean(np.sign(np.diff(actual)) == np.sign(np.diff(predicted))))
+def repeat_last(series: np.ndarray, steps: int) -> np.ndarray:
+    return np.repeat(float(np.asarray(series)[-1]), steps)
 
 
-def evaluate_models(
-    actuals: pd.DataFrame,
-    prophet_model,
-    sarima_result,
-    year_col: str,
-    value_col: str,
-) -> dict:
-    """Compute MAPE, RMSE, direction accuracy on the 2018-2023 hold-out set."""
-    test = actuals[
-        (actuals[year_col] >= TEST_START) & (actuals[year_col] <= TEST_END)
-    ].dropna(subset=[value_col]).copy()
-    if test.empty:
-        return {}
-
-    years = test[year_col].values
-    actual = test[value_col].values.astype(float)
-
-    future = pd.DataFrame({"ds": pd.to_datetime([f"{y}-12-31" for y in years])})
-    prophet_pred = prophet_model.predict(future)["yhat"].values.astype(float)
-
-    train_last = int(actuals[actuals[year_col] <= TRAIN_END][year_col].max())
-    n_forecast = TEST_END - train_last
-    sarima_full = np.array(sarima_result.forecast(steps=n_forecast), dtype=float)
-    offset = int(years[0]) - (train_last + 1)
-    sarima_pred = sarima_full[offset: offset + len(years)]
-
-    out: dict = {
-        "prophet_mape": _mape(actual, prophet_pred),
-        "prophet_rmse": _rmse(actual, prophet_pred),
-        "sarima_mape": _mape(actual, sarima_pred),
-        "sarima_rmse": _rmse(actual, sarima_pred),
-    }
-    if len(actual) > 1:
-        out["prophet_direction_acc"] = _direction_acc(actual, prophet_pred)
-        out["sarima_direction_acc"] = _direction_acc(actual, sarima_pred)
-    return out
+def _sarima_forecast(series: np.ndarray, steps: int) -> np.ndarray:
+    return np.asarray(train_sarima(pd.Series(series)).forecast(steps), dtype=float)
 
 
-def generate_forecast(
-    all_data: pd.DataFrame,
-    prophet_80,
-    prophet_95,
-    sarima_result,
-    year_col: str,
-    value_col: str,
-    series_name: str,
-    segment: str = "total",
-    start_year: int = 1980,
-    horizon_end: int = HORIZON_END,
-) -> pd.DataFrame:
-    """Build combined forecast table for all years from start_year to horizon_end.
+def backtest(df: pd.DataFrame, value_col: str, method, horizon: int = BACKTEST_HORIZON) -> pd.DataFrame:
+    """Forecast from every start year since BACKTEST_FIRST_ORIGIN, using only earlier data.
 
-    Includes 80% and 95% CIs from both Prophet and SARIMA.
+    Returns one row per (origin, step) with the relative error.
     """
-    all_years = list(range(start_year, horizon_end + 1))
+    s = df.set_index("year")[value_col]
+    rows = []
+    for origin in range(BACKTEST_FIRST_ORIGIN, int(s.index.max())):
+        actual = s.loc[origin + 1: origin + horizon].values
+        pred = method(s.loc[:origin].values, len(actual))
+        rows += [
+            {"origin": origin, "step": i + 1, "error": p / a - 1}
+            for i, (a, p) in enumerate(zip(actual, pred))
+        ]
+    return pd.DataFrame(rows)
 
-    future = pd.DataFrame({"ds": pd.to_datetime([f"{y}-12-31" for y in all_years])})
-    p80 = prophet_80.predict(future)
-    p95 = prophet_95.predict(future)
 
-    train_last = int(all_data[all_data[year_col] <= TRAIN_END][year_col].max())
-    n_sarima = horizon_end - train_last
+def _backtest_mape(errors: pd.DataFrame, horizon: int = BACKTEST_HORIZON) -> float:
+    """Mean error over start years that have a full horizon of actual data."""
+    full = errors.groupby("origin").filter(lambda g: len(g) == horizon)
+    return float(full.groupby("origin")["error"].apply(lambda e: e.abs().mean()).mean() * 100)
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        sf_80 = sarima_result.get_forecast(steps=n_sarima).summary_frame(alpha=0.20)
-        sf_95 = sarima_result.get_forecast(steps=n_sarima).summary_frame(alpha=0.05)
 
-    sarima_years = list(range(train_last + 1, horizon_end + 1))
-    sarima_out = pd.DataFrame({
-        "year": sarima_years,
-        "sarima_yhat": sf_80["mean"].values,
-        "sarima_lower_80": sf_80["mean_ci_lower"].values,
-        "sarima_upper_80": sf_80["mean_ci_upper"].values,
-        "sarima_lower_95": sf_95["mean_ci_lower"].values,
-        "sarima_upper_95": sf_95["mean_ci_upper"].values,
-    })
+def forecast_series(df: pd.DataFrame, value_col: str, series_name: str) -> tuple[pd.DataFrame, dict]:
+    """Hold-out predictions for 2018-2023, then a refitted projection to 2035.
 
-    result = pd.DataFrame({"year": all_years})
-    result = result.merge(
-        all_data[[year_col, value_col]].rename(
-            columns={year_col: "year", value_col: "actual"}
-        ),
-        on="year",
-        how="left",
-    )
-    result["prophet_yhat"] = p80["yhat"].values
-    result["prophet_lower_80"] = p80["yhat_lower"].values
-    result["prophet_upper_80"] = p80["yhat_upper"].values
-    result["prophet_lower_95"] = p95["yhat_lower"].values
-    result["prophet_upper_95"] = p95["yhat_upper"].values
-    result = result.merge(sarima_out, on="year", how="left")
-    result["series"] = series_name
-    result["segment"] = segment
+    Interval widths come from the size of past backtest errors at each distance.
+    """
+    n_test = TEST_END - TRAIN_END
+    n_future = HORIZON_END - TEST_END
+    train = df[df["year"] <= TRAIN_END]
+    actual = df.loc[df["year"].between(TEST_START, TEST_END), value_col].values
+    methods = {"damped_trend": damped_trend, "repeat_last": repeat_last, "sarima": _sarima_forecast}
 
-    return result[[
-        "year", "series", "segment", "actual",
-        "prophet_yhat", "prophet_lower_80", "prophet_upper_80",
-        "prophet_lower_95", "prophet_upper_95",
-        "sarima_yhat", "sarima_lower_80", "sarima_upper_80",
-        "sarima_lower_95", "sarima_upper_95",
-    ]]
+    metrics: dict = {}
+    for name, method in methods.items():
+        metrics[f"{name}_mape"] = _mape(actual, method(train[value_col].values, n_test))
+        metrics[f"{name}_backtest_mape"] = _backtest_mape(backtest(df, value_col, method))
+
+    errors = backtest(df, value_col, damped_trend, n_future)
+    rmse = errors.groupby("step")["error"].apply(lambda e: float(np.sqrt(np.mean(e**2)))).values
+
+    parts = [df[df["year"] <= TRAIN_END].rename(columns={value_col: "actual"})]
+    for fit_end, steps in [(TRAIN_END, n_test), (TEST_END, n_future)]:
+        fit = df[df["year"] <= fit_end]
+        years = np.arange(fit_end + 1, fit_end + steps + 1)
+        yhat = damped_trend(fit[value_col].values, steps)
+        part = pd.DataFrame({"year": years, "yhat": yhat})
+        part["actual"] = part["year"].map(df.set_index("year")[value_col])
+        for level, z in [(80, 1.282), (95, 1.960)]:
+            part[f"lower_{level}"] = yhat * (1 - z * rmse[:steps])
+            part[f"upper_{level}"] = yhat * (1 + z * rmse[:steps])
+
+        future = pd.DataFrame({"ds": pd.to_datetime([f"{y}-12-31" for y in years])})
+        part["prophet_yhat"] = train_prophet(_to_prophet_df(fit, "year", value_col)).predict(future)["yhat"].values
+        part["sarima_yhat"] = _sarima_forecast(fit[value_col].values, steps)
+        parts.append(part)
+
+    out = pd.concat(parts, ignore_index=True)
+    out["series"] = series_name
+    out["segment"] = "total"
+    test_rows = out[out["year"].between(TEST_START, TEST_END)]
+    metrics["prophet_mape"] = _mape(actual, test_rows["prophet_yhat"].values)
+    return out, metrics
+
+
+def race_trends(race_df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Straight-line trends to 2035, with how much the answer moves by years used.
+
+    Only five years of data exist, so these are illustrations, not forecasts.
+    """
+    years = np.arange(race_df["year"].min(), HORIZON_END + 1)
+    last_year = int(race_df["year"].max())
+    windows = [(y, last_year) for y in range(int(race_df["year"].min()), last_year - 1)]
+    windows.append((int(race_df["year"].min()), last_year - 1))
+    frames, change = [], {}
+    for group in RACE_COLS:
+        s = race_df.set_index("year")[group].astype(float)
+        yhat = np.polyval(np.polyfit(s.index, s.values, 1), years)
+        frames.append(pd.DataFrame({
+            "year": years, "series": "race_enrollment", "segment": group,
+            "actual": s.reindex(years).values, "yhat": yhat,
+        }))
+        pct = [
+            (np.polyval(np.polyfit(s.loc[a:b].index, s.loc[a:b].values, 1), HORIZON_END) / s.iloc[-1] - 1) * 100
+            for a, b in windows
+        ]
+        change[group] = {"trend": pct[0], "low": min(pct), "high": max(pct)}
+    return pd.concat(frames, ignore_index=True), change
+
+
+COLUMNS = [
+    "year", "series", "segment", "actual", "nces_projection",
+    "yhat", "lower_80", "upper_80", "lower_95", "upper_95",
+    "prophet_yhat", "sarima_yhat",
+]
 
 
 def run_phase2(save: bool = True) -> tuple[pd.DataFrame, dict]:
-    """Full Phase 2 pipeline: load → train → evaluate → forecast → save.
+    """Full Phase 2 pipeline: load → backtest → forecast → save.
 
     Returns (forecasts_df, metrics_dict).
     """
     set_seeds()
-
-    enroll_df = load_total_enrollment()
-    hs_df = load_hs_graduates()
-    race_df = load_ipeds_race_enrollment()
-
-    all_forecasts: list[pd.DataFrame] = []
-    metrics_all: dict = {}
-
-    for series_name, df, value_col, start_yr in [
-        ("total_enrollment", enroll_df, "enrollment", 1980),
-        ("hs_graduates", hs_df, "hs_graduates", 1986),
+    frames, metrics = [], {}
+    for name, df, value_col in [
+        ("total_enrollment", load_total_enrollment(), "enrollment"),
+        ("hs_graduates", load_hs_graduates(), "hs_graduates"),
     ]:
-        log.info("Fitting models for: %s", series_name)
-        train = df[df["year"] <= TRAIN_END].dropna(subset=[value_col]).copy()
-        train_prophet_df = _to_prophet_df(train, "year", value_col)
+        out, metrics[name] = forecast_series(df, value_col, name)
+        log.info("%s MAPE: %s", name, {k: round(v, 2) for k, v in metrics[name].items()})
+        if name == "hs_graduates":
+            out = out.merge(load_hs_graduate_projections(), on="year", how="left")
+        frames.append(out)
 
-        m_80 = train_prophet(train_prophet_df, interval_width=0.80)
-        m_95 = train_prophet(train_prophet_df, interval_width=0.95)
-
-        train_series = pd.Series(
-            train[value_col].values,
-            name=value_col,
-        )
-        sarima_res = train_sarima(train_series)
-
-        metrics = evaluate_models(df, m_80, sarima_res, "year", value_col)
-        metrics_all[series_name] = metrics
-        log.info(
-            "%s  prophet MAPE=%.2f%%  SARIMA MAPE=%.2f%%",
-            series_name,
-            metrics.get("prophet_mape", float("nan")),
-            metrics.get("sarima_mape", float("nan")),
-        )
-
-        fcast = generate_forecast(
-            df, m_80, m_95, sarima_res,
-            "year", value_col, series_name,
-            start_year=start_yr,
-        )
-        all_forecasts.append(fcast)
-
-    # Race/ethnicity: linear trend projection (only 2018-2022 data available)
-    for race_group in RACE_COLS:
-        if race_group not in race_df.columns:
-            continue
-        sub = race_df[["year", race_group]].dropna()
-        if len(sub) < 2:
-            continue
-        x = sub["year"].values.astype(float)
-        y_vals = sub[race_group].values.astype(float)
-        slope, intercept = np.polyfit(x, y_vals, 1)
-
-        all_years = list(range(int(sub["year"].min()), HORIZON_END + 1))
-        proj = slope * np.array(all_years, dtype=float) + intercept
-        actuals_map = dict(zip(sub["year"], sub[race_group]))
-
-        fcast = pd.DataFrame({
-            "year": all_years,
-            "series": "race_enrollment",
-            "segment": race_group,
-            "actual": [actuals_map.get(y, np.nan) for y in all_years],
-            "prophet_yhat": np.nan,
-            "prophet_lower_80": np.nan,
-            "prophet_upper_80": np.nan,
-            "prophet_lower_95": np.nan,
-            "prophet_upper_95": np.nan,
-            "sarima_yhat": proj,
-            "sarima_lower_80": np.nan,
-            "sarima_upper_80": np.nan,
-            "sarima_lower_95": np.nan,
-            "sarima_upper_95": np.nan,
-        })
-        all_forecasts.append(fcast)
-
-    combined = pd.concat(all_forecasts, ignore_index=True)
+    race, metrics["race_change_2022_to_2035_pct"] = race_trends(load_ipeds_race_enrollment())
+    combined = pd.concat([*frames, race], ignore_index=True)[COLUMNS]
 
     if save:
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         combined.to_csv(OUTPUT_DIR / "forecasts.csv", index=False)
+        (OUTPUT_DIR / "forecast_metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
         log.info("Saved forecasts.csv (%d rows)", len(combined))
 
-    return combined, metrics_all
+    return combined, metrics

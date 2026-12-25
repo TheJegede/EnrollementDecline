@@ -1,7 +1,7 @@
 """RAG embedding — Phase 4.
 
 sentence-transformers all-MiniLM-L6-v2 (384-dim).
-Chunk size 500 tokens, 50-token overlap via LangChain RecursiveCharacterTextSplitter.
+Chunk size 500 characters, 50-character overlap via LangChain RecursiveCharacterTextSplitter.
 """
 from __future__ import annotations
 

@@ -2,11 +2,13 @@
 
 Page 1: Executive Overview. Other pages live in pages/.
 """
+import json
+
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.utils import OUTPUT_DIR
+from src.utils import OUTPUT_DIR, answered_questions, expected_enrollment
 
 st.set_page_config(
     page_title="Enrollment AI System",
@@ -23,7 +25,7 @@ st.caption(
 
 @st.cache_data
 def _load_all():
-    fc = lp = yp = ev = None
+    fc = lp = yp = ev = fm = None
     try:
         fc = pd.read_csv(OUTPUT_DIR / "forecasts.csv")
     except Exception:
@@ -40,28 +42,32 @@ def _load_all():
         ev = pd.read_csv(OUTPUT_DIR / "rag_eval_raw.csv")
     except Exception:
         pass
-    return fc, lp, yp, ev
+    try:
+        fm = json.loads((OUTPUT_DIR / "forecast_metrics.json").read_text())
+    except Exception:
+        pass
+    return fc, lp, yp, ev, fm
 
 
-forecasts, lead_pred, yield_pred, rag_eval = _load_all()
+forecasts, lead_pred, yield_pred, rag_eval, forecast_metrics = _load_all()
 
 # ── KPI row ───────────────────────────────────────────────────────────────────
 
 col1, col2, col3, col4 = st.columns(4)
 
-# KPI 1 — Enrollment forecast 2030 vs last confirmed historical actual (≤2023)
+# KPI 1 — Enrollment forecast 2030 vs last actual year
 if forecasts is not None:
     enroll = forecasts[forecasts["series"] == "total_enrollment"]
-    sarima_2030 = enroll[enroll["year"] == 2030]["sarima_yhat"].values
-    hist = enroll[(enroll["year"] <= 2023) & enroll["actual"].notna()]
+    yhat_2030 = enroll[enroll["year"] == 2030]["yhat"].values
+    hist = enroll[enroll["actual"].notna()]
     last_val = hist["actual"].iloc[-1] if len(hist) else None
     last_yr = int(hist["year"].iloc[-1]) if len(hist) else None
 
-    if last_val and sarima_2030.size:
-        pct = (sarima_2030[0] - last_val) / last_val * 100
+    if last_val and yhat_2030.size:
+        pct = (yhat_2030[0] - last_val) / last_val * 100
         col1.metric(
             "US Enrollment Forecast 2030",
-            f"{sarima_2030[0] / 1e6:.1f}M",
+            f"{yhat_2030[0] / 1e6:.1f}M",
             delta=f"{pct:+.1f}% vs {last_yr}",
         )
     else:
@@ -69,7 +75,7 @@ if forecasts is not None:
 else:
     col1.metric("US Enrollment Forecast 2030", "—")
 
-# KPI 2 — High-priority leads (top quartile ≈ score ≥ 50)
+# KPI 2 — High-priority leads (score ≥ 50)
 if lead_pred is not None:
     high_pri = (lead_pred["lead_score"] >= 50).sum()
     total = len(lead_pred)
@@ -83,27 +89,28 @@ else:
 
 # KPI 3 — Predicted enrolling class
 if yield_pred is not None:
-    pred_class = (yield_pred["yield_probability"] >= 60).sum()
+    pred_class = expected_enrollment(yield_pred["yield_probability"])
     admits = len(yield_pred)
     col3.metric(
-        "Predicted Enrollments (prob ≥ 60%)",
+        "Expected Enrollments",
         f"{pred_class:,}",
         delta=f"{pred_class / admits:.1%} of {admits:,} admits",
+        help="Sum of every admit's enrollment probability.",
     )
 else:
-    col3.metric("Predicted Enrolling Class", "—")
+    col3.metric("Expected Enrollments", "—")
 
-# KPI 4 — Chatbot deflection rate
+# KPI 4 — Chatbot answer rate
 if rag_eval is not None:
-    handled = (rag_eval["auto_refused"] == False).sum()
-    total_q = len(rag_eval)
+    answered = answered_questions(rag_eval)
     col4.metric(
-        "Chatbot Deflection Rate",
-        f"{handled / total_q:.0%}",
-        delta=f"{handled}/{total_q} queries handled",
+        "Chatbot Answer Rate",
+        f"{answered.mean():.0%}",
+        delta=f"{answered.sum()}/{len(answered)} answerable questions",
+        help="Gave an answer. Whether the answers are correct has not been scored.",
     )
 else:
-    col4.metric("Chatbot Deflection Rate", "—")
+    col4.metric("Chatbot Answer Rate", "—")
 
 st.divider()
 
@@ -149,9 +156,9 @@ with left:
 # Right — Demographic shift
 with right:
     st.subheader("Demographic Enrollment Shift")
-    st.caption("SARIMA projected change: last actual → 2035 (major groups)")
+    st.caption("Straight-line trend from 2018–2022 to 2035. Bars show how far the answer moves with the years used.")
 
-    if forecasts is not None:
+    if forecasts is not None and forecast_metrics is not None:
         race = forecasts[forecasts["series"] == "race_enrollment"].copy()
         GROUPS = ["White", "Black", "Hispanic", "Asian", "TwoOrMore"]
         race = race[race["segment"].isin(GROUPS)]
@@ -159,27 +166,23 @@ with right:
         last_actual_yr = int(race.dropna(subset=["actual"])["year"].max())
         proj_yr = 2035
 
-        base = (
-            race[race["year"] == last_actual_yr]
-            .set_index("segment")["actual"]
-        )
-        proj = (
-            race[race["year"] == proj_yr]
-            .set_index("segment")["sarima_yhat"]
-        )
-        shift = ((proj - base) / base * 100).dropna().reindex(GROUPS).dropna()
-        shift_df = shift.reset_index()
-        shift_df.columns = ["segment", "pct_change"]
-        shift_df = shift_df.sort_values("pct_change", ascending=True)
+        change = forecast_metrics["race_change_2022_to_2035_pct"]
+        shift_df = pd.DataFrame(
+            [{"segment": g, **change[g]} for g in GROUPS]
+        ).sort_values("trend")
 
-        colors = ["#dc2626" if v < 0 else "#16a34a" for v in shift_df["pct_change"]]
+        colors = ["#dc2626" if v < 0 else "#16a34a" for v in shift_df["trend"]]
         shift_fig = go.Figure(go.Bar(
-            x=shift_df["pct_change"],
-            y=shift_df["segment"],
+            x=shift_df["trend"],
+            y=[f"{g} ({v:+.0f}%)" for g, v in zip(shift_df["segment"], shift_df["trend"])],
             orientation="h",
             marker_color=colors,
-            text=[f"{v:+.1f}%" for v in shift_df["pct_change"]],
-            textposition="outside",
+            error_x=dict(
+                type="data",
+                symmetric=False,
+                array=shift_df["high"] - shift_df["trend"],
+                arrayminus=shift_df["trend"] - shift_df["low"],
+            ),
         ))
         shift_fig.update_layout(
             height=340,
@@ -192,9 +195,8 @@ with right:
         )
         st.plotly_chart(shift_fig, use_container_width=True)
         st.caption(
-            f"White enrollment projected to decline; Hispanic, Asian, and "
-            f"Two-or-More race groups projected to grow. "
-            f"Base year: {last_actual_yr}."
+            "An illustration, not a forecast: it extends five years of data, "
+            "including the pandemic, for thirteen more."
         )
     else:
         st.info("Run notebook 02 to populate forecast data.")
@@ -221,8 +223,8 @@ def _module_card(col, icon, title, description, page_label):
 with m1:
     st.markdown("**📈 Forecasting**")
     st.markdown(
-        "SARIMA + Prophet projections of US enrollment to 2035. "
-        "Race/ethnicity breakdowns, confidence intervals."
+        "US enrollment projected to 2035 from actual NCES data, "
+        "with uncertainty ranges and benchmark models."
     )
     st.page_link("pages/1_Forecasting.py", label="Open Forecasting →")
 
@@ -266,14 +268,14 @@ with st.expander("System overview", expanded=False):
     st.markdown("""
 | Module | Model | Key metric |
 |--------|-------|-----------|
-| Demographic Forecasting | SARIMA | MAPE = 3.9% on 2018–2023 hold-out |
-| Lead Scoring | XGBoost + LR | ROC-AUC = 0.665 (LR), F1 = 0.239 |
-| Yield Prediction | XGBoost + LR | ROC-AUC = 0.713 (LR), F1 = 0.466 |
+| Demographic Forecasting | Damped trend | MAPE = 2.2% on 2018–2023 (repeating the last value: 3.6%) |
+| Lead Scoring | XGBoost + LR | ROC-AUC = 0.665 (LR), F1 = 0.231 (LR) |
+| Yield Prediction | XGBoost + LR | ROC-AUC = 0.713 (LR), F1 = 0.466 (LR) |
 | RAG Chatbot | Groq llama-3.1-8b | Trick refusal 5/5 · mean latency 5.2s |
 
-**Data:** NCES Digest tables + IPEDS 2018–2022 + 50k synthetic applicants + public admissions corpus (250 pages, 3040 chunks).
+**Data:** NCES Digest tables + IPEDS 2018–2022 + 50k synthetic applicants + public admissions corpus (250 pages, 1,783 chunks).
 
-**Bias audit:** Lead model `first_gen_flag` DI = 0.74 → threshold adjusted 0.50 → 0.47 for first-gen applicants (parity gap 2.6pp → 0.1pp). Yield model `income_band` flagged as causal (not proxy bias) — no mitigation applied.
+**Bias audit:** Lead model `first_gen_flag` DI = 0.74 → a 0.47 cutoff for first-gen applicants closes the gap on the test set (2.6pp → 0.1pp). It is not applied to the scores shown here. Yield model `income_band` flagged as causal (not proxy bias) — no mitigation applied.
 
-**Stack:** Python · Streamlit · XGBoost · sentence-transformers · ChromaDB · Groq · Prophet · SARIMA
+**Stack:** Python · Streamlit · XGBoost · sentence-transformers · ChromaDB · Groq · statsmodels · Prophet
 """)

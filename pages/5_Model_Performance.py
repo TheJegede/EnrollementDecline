@@ -3,7 +3,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.utils import MODELS_DIR, OUTPUT_DIR
+from src.utils import MODELS_DIR, OUTPUT_DIR, answered_questions
 
 st.set_page_config(
     page_title="Model Performance",
@@ -166,10 +166,11 @@ with tab2:
 
     st.markdown("---")
     st.markdown(
-        "**Mitigation applied (Lead model, first_gen_flag):** "
-        "threshold lowered 0.50 → 0.47 for first_gen=1. "
-        "Parity gap reduced from 2.6pp to 0.1pp. "
-        "See `notebooks/06_bias_audit.ipynb` for full analysis."
+        "**Mitigation tested, not applied (Lead model, first_gen_flag):** "
+        "a cutoff of 0.47 instead of 0.50 for first-gen applicants, chosen on the validation set, "
+        "cut the parity gap on the test set from 2.6pp to 0.1pp. "
+        "The scores and tables on this dashboard use 0.50 for everyone. "
+        "See `notebooks/06_bias_audit.ipynb`."
     )
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -209,8 +210,7 @@ with tab4:
         mean_latency = rag_eval["total_s"].mean()
         median_latency = rag_eval["total_s"].median()
         p95_latency = rag_eval["total_s"].quantile(0.95)
-        handled = int((rag_eval["auto_refused"] == False).sum())
-        deflection = handled / len(rag_eval)
+        answered = answered_questions(rag_eval)
 
         mean_score = rag_eval["top_score"].mean()
         above_half = int((rag_eval["top_score"] > 0.5).sum())
@@ -218,8 +218,9 @@ with tab4:
         k1, k2, k3, k4 = st.columns(4)
         k1.metric("Trick refusal rate", f"{true_refused}/{trick_total} (100%)",
                   help="Auto-detection: 4/5; Q27 correct defer not keyword-matched")
-        k2.metric("Deflection rate", f"{deflection:.0%}",
-                  delta=f"{handled}/{len(rag_eval)} queries handled")
+        k2.metric("Answer rate", f"{answered.mean():.0%}",
+                  delta=f"{answered.sum()}/{len(answered)} answerable questions",
+                  help="Gave an answer. Whether the answers are correct has not been scored.")
         k3.metric("Mean latency", f"{mean_latency:.2f}s",
                   delta="target <3s — Groq free tier", delta_color="inverse")
         k4.metric("Mean top-chunk cosine", f"{mean_score:.3f}",

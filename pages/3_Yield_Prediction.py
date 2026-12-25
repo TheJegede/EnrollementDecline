@@ -4,7 +4,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.utils import OUTPUT_DIR
+from src.utils import OUTPUT_DIR, expected_enrollment
 
 st.set_page_config(page_title="Yield Prediction", page_icon=":dart:", layout="wide")
 st.title("Yield Prediction")
@@ -38,7 +38,7 @@ min_prob = st.sidebar.slider("Minimum yield probability", 0, 100, 0, step=5)
 outreach_threshold = st.sidebar.slider(
     "Outreach priority threshold (%)",
     10, 90, 60, step=5,
-    help="Students above this threshold are predicted to enroll; below → at-risk.",
+    help="Students below this chance of enrolling are marked for outreach.",
 )
 
 # Apply filters
@@ -51,14 +51,14 @@ view_sorted = view.sort_values("yield_probability", ascending=False)
 # ── KPI row ──────────────────────────────────────────────────────────────────
 total_admits = len(df)
 filtered_admits = len(view)
-predicted_enroll = (view["yield_probability"] >= outreach_threshold).sum()
-predicted_class_size = predicted_enroll
+predicted_class_size = expected_enrollment(view["yield_probability"])
 actual_yield = view["admit_to_enroll"].mean() if "admit_to_enroll" in view.columns else None
 
 col1, col2, col3, col4 = st.columns(4)
 col1.metric("Total admitted", f"{total_admits:,}")
 col2.metric("Filtered admits", f"{filtered_admits:,}")
-col3.metric(f"Predicted enrolls (prob ≥ {outreach_threshold}%)", f"{predicted_class_size:,}")
+col3.metric("Expected enrollments", f"{predicted_class_size:,}",
+            help="Sum of every admit's enrollment probability.")
 if actual_yield is not None:
     col4.metric("Actual yield (filtered)", f"{actual_yield:.1%}")
 
@@ -122,15 +122,14 @@ fig2.update_layout(
 st.plotly_chart(fig2, use_container_width=True)
 
 # ── Predicted class composition ───────────────────────────────────────────────
-st.subheader("Predicted Enrolling Class Composition")
-enrolling = view[view["yield_probability"] >= outreach_threshold]
+st.subheader("Expected Class Composition")
 
-if len(enrolling) > 0:
+if len(view) > 0:
     comp_col1, comp_col2 = st.columns(2)
 
     with comp_col1:
-        if "institution_segment" in enrolling.columns:
-            seg_comp = enrolling["institution_segment"].value_counts().reset_index()
+        if "institution_segment" in view.columns:
+            seg_comp = view.groupby("institution_segment")["yield_score_raw"].sum().round().reset_index()
             seg_comp.columns = ["segment", "count"]
             fig3 = px.pie(seg_comp, names="segment", values="count",
                           title="By Institution Segment", hole=0.4)
@@ -138,8 +137,8 @@ if len(enrolling) > 0:
             st.plotly_chart(fig3, use_container_width=True)
 
     with comp_col2:
-        if "income_band" in enrolling.columns:
-            inc_comp = enrolling["income_band"].value_counts().reset_index()
+        if "income_band" in view.columns:
+            inc_comp = view.groupby("income_band")["yield_score_raw"].sum().round().reset_index()
             inc_comp.columns = ["income_band", "count"]
             fig4 = px.pie(inc_comp, names="income_band", values="count",
                           title="By Income Band", hole=0.4,
@@ -147,7 +146,7 @@ if len(enrolling) > 0:
             fig4.update_layout(height=300)
             st.plotly_chart(fig4, use_container_width=True)
 else:
-    st.info("No applicants above the outreach threshold. Lower the slider.")
+    st.info("No applicants match the filters.")
 
 # ── Admitted students table ───────────────────────────────────────────────────
 st.subheader("Admitted Students — Yield Predictions")

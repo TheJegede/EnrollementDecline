@@ -8,6 +8,8 @@ Evaluated in `notebooks/07_rag_evaluation.ipynb` — 30 questions, Groq llama-3.
 |--------|--------|--------|
 | Total questions | 30 | — |
 | Trick refusal rate | **100%** (5/5) | 100% |
+| Answer rate | 21/25 answerable questions (3 refused, 1 rate-limit error) | — |
+| Answer correctness | Not scored | — |
 | Mean latency | 5.20s | <3s |
 | Median latency | 6.12s | — |
 | p95 latency | 9.47s | — |
@@ -18,6 +20,15 @@ Evaluated in `notebooks/07_rag_evaluation.ipynb` — 30 questions, Groq llama-3.
 **Note on refusal rate:** Auto-detection keyword matched 4/5 (80%). Q27 answer was "For personalized guidance, please speak with an admissions advisor." — a correct refusal/defer, but not caught by the `"admissions office"` keyword. True refusal rate = 5/5 (100%).
 
 **Note on latency:** Groq free-tier API is variable — contact lookup (Q3) returned in 0.73s; complex questions hit 6–10s. Target of <3s was not met at mean but is achievable with caching of common queries or a paid Groq tier.
+
+**Repeated text removed since this run:** the index held 3,040 chunks, of which 1,257 repeated another chunk. It now holds 1,783. The answers and latency above come from the old index and have not been rerun. Search was rechecked on the same 30 questions:
+
+| Search check (top 5 results) | Before | After |
+|---|---|---|
+| Different passages per question, average | 3.3 | 5.0 |
+| Questions with five different passages | 3/30 | 30/30 |
+| Mean top-chunk cosine score | 0.657 | 0.657 |
+| Questions with score > 0.50 | 26/30 | 26/30 |
 
 ## Retrieval Quality by Category
 
@@ -51,6 +62,7 @@ Trick questions and "admissions" category show lower retrieval scores (0.40–0.
 
 ## Known Limitations
 
+- Q12 (history of ASU) was refused. Repeats had pushed the history page out of the top five. The page is now fifth; whether the chatbot answers has not been tested
 - Corpus scraped from public ASU site — no internal admissions data (specific deadlines, GPA cutoffs)
 - Low retrieval scores for admissions-specific queries → consider supplementing corpus with admissions FAQ pages
 - Latency exceeds 3s target on Groq free tier; use query caching for production

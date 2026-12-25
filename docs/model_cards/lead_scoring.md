@@ -58,11 +58,12 @@ See `notebooks/06_bias_audit.ipynb` for full results.
 - `first_gen_flag`: **FLAGGED** — DI ratio 0.74 (below 0.80), parity gap 2.6pp
 - `income_band`: OK
 
-**Mitigation applied (first_gen_flag):** threshold lowered from 0.50 → 0.47 for first_gen=1 applicants. Parity gap reduced from 2.6pp to 0.1pp, recall gap from 3.3pp to 0.0pp. The intentional `-0.15` logit penalty in synthetic data was successfully detected and mitigated.
+**Mitigation tested, not applied (first_gen_flag):** a cutoff of 0.47 instead of 0.50 for first_gen=1 applicants, chosen on the validation set. On the test set the parity gap fell from 2.6pp to 0.1pp and the recall gap from 3.3pp to 0.0pp. This is one test set; the size of the gap varies by a few points between samples. The published scores and the dashboard use 0.50 for everyone.
 
 ## Limitations
 
 - Trained on synthetic data — distributions calibrated to IPEDS but not real applicant records
 - Institution name redacted in production deployment (ASU corpus)
 - Not validated against any real enrollment management system
-- Threshold adjustment for first_gen mitigation must be applied at inference time
+- ROC-AUC cannot improve much on this data: the exact formula behind the labels scores 0.665
+- Threshold adjustment for first_gen mitigation is not applied; add it at inference time to use it

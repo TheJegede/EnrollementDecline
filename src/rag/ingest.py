@@ -1,13 +1,15 @@
 """RAG ingestion pipeline — Phase 4.
 
 Walk data/corpus/ markdown files, chunk, embed, persist to ChromaDB at data/vector_db/.
-Idempotent — safe to re-run; skips chunks already in the store.
+Repeated text is stored once. Safe to re-run: skips chunks already in the store and
+removes those no longer in the corpus.
 Also exports a FAISS pickle as Streamlit Cloud fallback.
 """
 from __future__ import annotations
 
 import hashlib
 import pickle
+import re
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -30,8 +32,23 @@ def _get_client(vector_db_dir: Path) -> chromadb.PersistentClient:
 def _get_collection(client: chromadb.PersistentClient) -> chromadb.Collection:
     return client.get_or_create_collection(
         name=COLLECTION_NAME,
-        metadata={"hnsw:space": "cosine"},
+        # the default search_ef of 10 in chromadb 0.5 misses some of the closest chunks
+        metadata={"hnsw:space": "cosine", "hnsw:search_ef": 200, "hnsw:construction_ef": 200},
     )
+
+
+def _source_preference(meta: dict) -> tuple:
+    """Sort key: which address to cite when several pages share the same text."""
+    source = meta["source"]
+    return (not source.startswith("https"), "?" in source, len(source), source)
+
+
+def drop_repeats(chunks: list[str], metas: list[dict]) -> tuple[list[str], list[dict]]:
+    """Keep the first copy of each chunk, ignoring the '# Source:' line each page starts with."""
+    first: dict[str, tuple[str, dict]] = {}
+    for chunk, meta in zip(chunks, metas):
+        first.setdefault(re.sub(r"\A# Source: .*\n+", "", chunk), (chunk, meta))
+    return [c for c, _ in first.values()], [m for _, m in first.values()]
 
 
 def ingest_corpus(
@@ -66,20 +83,33 @@ def ingest_corpus(
         metas.append({"source": source, "filename": path.name})
 
     print(f"Loaded {len(texts)} documents from corpus.")
-    chunks, chunk_metas = chunk_documents(texts, metas)
-    print(f"Split into {len(chunks)} chunks.")
+    if not texts:
+        print("Nothing to ingest — store left unchanged.")
+        return len(existing_ids)
+
+    docs = sorted(zip(texts, metas), key=lambda doc: _source_preference(doc[1]))
+    all_chunks, all_metas = chunk_documents([t for t, _ in docs], [m for _, m in docs])
+    chunks, chunk_metas = drop_repeats(all_chunks, all_metas)
+    print(f"Split into {len(all_chunks)} chunks, {len(chunks)} after removing repeats.")
 
     new_chunks, new_metas, new_ids = [], [], []
+    current_ids = set()
     for chunk, meta in zip(chunks, chunk_metas):
         chunk_id = hashlib.md5(
             (meta.get("source", "") + "|" + str(meta.get("chunk_index", 0)) + "|" + chunk[:80]).encode()
         ).hexdigest()
+        current_ids.add(chunk_id)
         if chunk_id not in existing_ids:
             new_chunks.append(chunk)
             new_metas.append(meta)
             new_ids.append(chunk_id)
 
-    if not new_chunks:
+    stale_ids = existing_ids - current_ids
+    if stale_ids:
+        collection.delete(ids=list(stale_ids))
+        print(f"Removed {len(stale_ids)} old or repeated chunks.")
+
+    if not new_chunks and not stale_ids:
         total = len(existing_ids)
         print(f"Already up to date — {total} chunks in store.")
         return total
@@ -97,7 +127,7 @@ def ingest_corpus(
         )
         print(f"  Batch {i // BATCH_SIZE + 1}: added {len(b_chunks)} chunks.")
 
-    total = len(existing_ids) + len(new_chunks)
+    total = len(current_ids)
     print(f"Done. Total chunks in store: {total}")
 
     export_faiss(collection, vector_db_dir)

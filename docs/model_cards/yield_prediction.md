@@ -51,7 +51,11 @@
 | Precision | 0.5797 | **0.6048** |
 | Recall | 0.3448 | **0.3793** |
 
-Note: Logistic Regression outperforms XGBoost on this synthetic dataset — the logit-based data-generating process is linear-friendly. In production with real data, XGBoost's non-linear capacity would likely dominate.
+Note: Logistic Regression outperforms XGBoost on this synthetic dataset — the logit-based data-generating process is linear-friendly. The exact formula behind the labels scores 0.715, so little improvement is possible on this data. Over 20 random splits, logistic regression averages 0.70.
+
+## Expected Class Size
+
+The dashboard adds up every admit's probability. That gives 3,126 against 3,090 who enrolled. On held-out admits alone it gives 478 against 464. Counting only admits at 60% or higher, as before, gave 880.
 
 ## Bias Audit Results
 

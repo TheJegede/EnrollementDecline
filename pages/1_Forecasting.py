@@ -1,4 +1,6 @@
 """Demographic forecasting dashboard page — Phase 2."""
+import json
+
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -11,7 +13,7 @@ st.set_page_config(
     layout="wide",
 )
 st.title("Demographic Forecasting")
-st.caption("Prophet vs SARIMA — US enrollment & HS graduate projections to 2035")
+st.caption("US enrollment and high school graduates to 2035, from actual NCES data")
 
 
 @st.cache_data
@@ -39,7 +41,7 @@ selected_label = st.sidebar.selectbox("Series", list(series_options.keys()))
 selected_series = series_options[selected_label]
 
 ci_level = st.sidebar.radio("Confidence Interval", ["80%", "95%", "Both", "None"], index=0)
-model_choice = st.sidebar.radio("Model", ["Prophet", "SARIMA", "Both"], index=2)
+show_benchmarks = st.sidebar.checkbox("Show benchmark models (SARIMA, Prophet)")
 
 train_end = 2017
 test_end = 2023
@@ -57,39 +59,46 @@ if selected_series in ("total_enrollment", "hs_graduates"):
 
     fig = go.Figure()
 
-    ci_suffix = {"80%": "_80", "95%": "_95", "Both": "_80", "None": None}
-
-    for model, color in [("prophet", "#2563eb"), ("sarima", "#dc2626")]:
-        if model_choice == "Both" or model_choice.lower() == model:
-            # Add CI bands
-            for ci, opacity in (
-                [("_80", 0.18), ("_95", 0.10)] if ci_level == "Both" else
-                [(ci_suffix[ci_level], 0.22)] if ci_level != "None" else []
-            ):
-                lower_col = f"{model}_lower{ci}"
-                upper_col = f"{model}_upper{ci}"
-                if lower_col in sub.columns and sub[lower_col].notna().any():
-                    fig.add_trace(go.Scatter(
-                        x=pd.concat([sub["year"], sub["year"][::-1]]),
-                        y=pd.concat([sub[upper_col] / unit, sub[lower_col][::-1] / unit]),
-                        fill="toself",
-                        fillcolor=color,
-                        opacity=opacity,
-                        line=dict(width=0),
-                        name=f"{model.capitalize()} {ci.strip('_')} CI",
-                        showlegend=True,
-                    ))
-
-            # Forecast line
-            yhat_col = f"{model}_yhat"
-            if yhat_col in sub.columns:
+    # Forecast bands and line, split where the model is refitted with 2018–2023 data
+    for years, label, dash in [
+        (sub["year"].between(train_end + 1, test_end), "Test prediction (trained to 2017)", "dot"),
+        (sub["year"] > test_end, "Forecast (trained to 2023)", "solid"),
+    ]:
+        part = sub[years]
+        for ci, opacity in [("95", 0.12), ("80", 0.22)]:
+            if ci_level in (f"{ci}%", "Both"):
                 fig.add_trace(go.Scatter(
-                    x=sub["year"],
-                    y=sub[yhat_col] / unit,
+                    x=pd.concat([part["year"], part["year"][::-1]]),
+                    y=pd.concat([part[f"upper_{ci}"], part[f"lower_{ci}"][::-1]]) / unit,
                     mode="lines",
-                    name=f"{model.capitalize()} forecast",
-                    line=dict(color=color, width=2, dash="dash" if model == "sarima" else "solid"),
+                    fill="toself",
+                    fillcolor="#2563eb",
+                    opacity=opacity,
+                    line=dict(width=0),
+                    name=f"{ci}% range",
+                    legendgroup=ci,
+                    showlegend=dash == "solid",
+                    hoverinfo="skip",
                 ))
+        fig.add_trace(go.Scatter(
+            x=part["year"], y=part["yhat"] / unit, mode="lines", name=label,
+            line=dict(color="#2563eb", width=2, dash=dash),
+        ))
+        if show_benchmarks:
+            for model, color in [("sarima", "#dc2626"), ("prophet", "#d97706")]:
+                fig.add_trace(go.Scatter(
+                    x=part["year"], y=part[f"{model}_yhat"] / unit, mode="lines",
+                    name={"sarima": "SARIMA", "prophet": "Prophet"}[model],
+                    legendgroup=model, showlegend=dash == "solid",
+                    line=dict(color=color, width=1.5, dash="dash"),
+                ))
+
+    nces = sub.dropna(subset=["nces_projection"])
+    if len(nces):
+        fig.add_trace(go.Scatter(
+            x=nces["year"], y=nces["nces_projection"] / unit, mode="lines",
+            name="NCES projection", line=dict(color="#16a34a", width=2, dash="dash"),
+        ))
 
     # Actual values
     actual_sub = sub.dropna(subset=["actual"])
@@ -126,21 +135,40 @@ if selected_series in ("total_enrollment", "hs_graduates"):
     last_actual = sub.dropna(subset=["actual"])["actual"].iloc[-1]
     last_year = int(sub.dropna(subset=["actual"])["year"].iloc[-1])
 
-    sarima_2035 = sub[sub["year"] == 2035]["sarima_yhat"].values
-    prophet_2035 = sub[sub["year"] == 2035]["prophet_yhat"].values
-
+    end = sub[sub["year"] == 2035].iloc[0]
     col1.metric(f"Last Actual ({last_year})", f"{last_actual/1e6:.2f}M")
-    if len(sarima_2035):
-        col2.metric("SARIMA 2035 Forecast", f"{sarima_2035[0]/1e6:.2f}M")
-    if len(prophet_2035):
-        col3.metric("Prophet 2035 Forecast", f"{prophet_2035[0]/1e6:.2f}M")
-
-    with st.expander("Model performance on 2018–2023 hold-out set"):
-        st.caption(
-            "Both models trained on 1980–2017. SARIMA typically achieves lower MAPE on "
-            "this series due to recent-lag dynamics. Prophet extrapolates the long-run "
-            "growth trend and over-predicts during the enrollment stagnation period."
+    col2.metric("Forecast 2035", f"{end['yhat']/1e6:.2f}M")
+    col3.metric("80% range, 2035", f"{end['lower_80']/1e6:.1f}–{end['upper_80']/1e6:.1f}M")
+    if len(nces):
+        col4.metric(
+            f"NCES projection {int(nces['year'].iloc[-1])}",
+            f"{nces['nces_projection'].iloc[-1]/1e6:.2f}M",
         )
+
+    metrics_path = OUTPUT_DIR / "forecast_metrics.json"
+    if metrics_path.exists():
+        m = json.loads(metrics_path.read_text())[selected_series]
+        st.subheader("How accurate is it?")
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    ("Damped trend (used here)", m["damped_trend_mape"], m["damped_trend_backtest_mape"]),
+                    ("Repeat the last value", m["repeat_last_mape"], m["repeat_last_backtest_mape"]),
+                    ("SARIMA", m["sarima_mape"], m["sarima_backtest_mape"]),
+                    ("Prophet", m["prophet_mape"], None),
+                ],
+                columns=["Model", "Error 2018–2023 (%)", "Average error, 27 start years (%)"],
+            ).style.format("{:.1f}", na_rep="—", subset=["Error 2018–2023 (%)", "Average error, 27 start years (%)"]),
+            hide_index=True,
+        )
+        st.caption(
+            "Mean absolute percentage error over six years ahead. The trend settings were "
+            "chosen on the 27-start-year test for total enrollment, which includes 2018–2023, "
+            "so its scores are slightly flattering. The model extends recent enrollment and "
+            "does not account for the falling number of high school graduates."
+        )
+    if selected_series == "hs_graduates":
+        st.caption("NCES counted graduates in 2019 and 2023 and estimated 2018 and 2020–2022.")
 
 # ── Race/Ethnicity view ─────────────────────────────────────────────────────
 else:
@@ -177,10 +205,10 @@ else:
             marker=dict(color=color, size=8),
         ))
 
-        # Linear trend projection (stored in sarima_yhat for race segments)
+        # Straight-line trend
         fig.add_trace(go.Scatter(
             x=g["year"],
-            y=g["sarima_yhat"] / 1e6,
+            y=g["yhat"] / 1e6,
             mode="lines",
             name=f"{group} (trend)",
             line=dict(color=color, width=1.5, dash="dash"),
@@ -214,5 +242,5 @@ else:
     comp["Change"] = comp["2022"] - comp["2018"]
     comp["Change %"] = ((comp["2022"] - comp["2018"]) / comp["2018"] * 100).round(1)
     comp = comp.sort_values("Change", ascending=False)
-    comp = comp.applymap(lambda x: f"{x:,.0f}" if isinstance(x, float) and abs(x) >= 1 else x)
+    comp = comp.map(lambda x: f"{x:,.0f}" if isinstance(x, float) and abs(x) >= 1 else x)
     st.dataframe(comp, use_container_width=True)

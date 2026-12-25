@@ -28,3 +28,21 @@ def set_seeds(seed: int = RANDOM_SEED) -> None:
     random.seed(seed)
     np.random.seed(seed)
     os.environ["PYTHONHASHSEED"] = str(seed)
+
+
+def expected_enrollment(yield_probability) -> int:
+    """Expected class size: the sum of each admit's chance of enrolling (0-100 scale).
+
+    Counting only students above a cutoff ignores everyone below it who still enrolls.
+    """
+    return round(float(yield_probability.sum()) / 100)
+
+
+def answered_questions(rag_eval):
+    """Per answerable test question: True if the chatbot gave an answer.
+
+    Refusals and generation errors (e.g. rate limits) are not answers.
+    """
+    answerable = rag_eval[rag_eval["in_corpus"]]
+    failed = answerable["answer"].str.startswith(("[Generation unavailable", "[ERROR"))
+    return ~(answerable["auto_refused"] | failed)
