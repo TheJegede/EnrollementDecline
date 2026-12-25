@@ -273,7 +273,7 @@ with st.expander("System overview", expanded=False):
 | Yield Prediction | XGBoost + LR | ROC-AUC = 0.713 (LR), F1 = 0.466 (LR) |
 | RAG Chatbot | Groq llama-3.1-8b | Trick refusal 5/5 · mean latency 5.2s |
 
-**Data:** NCES Digest tables + IPEDS 2018–2022 + 50k synthetic applicants + public admissions corpus (250 pages, 3040 chunks).
+**Data:** NCES Digest tables + IPEDS 2018–2022 + 50k synthetic applicants + public admissions corpus (250 pages, 1,783 chunks).
 
 **Bias audit:** Lead model `first_gen_flag` DI = 0.74 → a 0.47 cutoff for first-gen applicants closes the gap on the test set (2.6pp → 0.1pp). It is not applied to the scores shown here. Yield model `income_band` flagged as causal (not proxy bias) — no mitigation applied.
 

@@ -154,4 +154,4 @@ Calibration is performed by bisecting the logit intercept until the empirical po
 
 Allowed domains: `admission.asu.edu`, `students.asu.edu`, `tuition.asu.edu`, `asu.edu`. Crawl is BFS one-hop deep from `ASU_SEED_URLS`. Robots.txt enforced via custom Disallow parser. 1 req/sec throttle. Default cap: 250 pages, files <200 chars dropped.
 
-Phase 4 chunks each markdown file into passages of up to 500 characters with 50 characters of overlap, embeds with `all-MiniLM-L6-v2`, and persists to ChromaDB at `data/vector_db/`.
+Phase 4 chunks each markdown file into passages of up to 500 characters with 50 characters of overlap, keeps one copy of repeated text, embeds with `all-MiniLM-L6-v2`, and persists to ChromaDB at `data/vector_db/`.

@@ -29,7 +29,7 @@ applicants.csv     ──► src/yield_model.py ──► models/yield_pred.pkl 
                            └── SHAP explanations ──► *_predictions.csv
                                                                       ▲
 data/corpus/       ──► src/rag/ingest.py  ──► data/vector_db/        │
-(250 ASU pages)        ChromaDB 3040 chunks                          │
+(250 ASU pages)        ChromaDB 1783 chunks                          │
                    ──► src/rag/retrieval.py + generation.py (Groq) ──┘
 ```
 
@@ -90,13 +90,13 @@ Retrieval-augmented chatbot answering admissions FAQs grounded in an institution
 | | |
 |--|--|
 | **Embedding** | `all-MiniLM-L6-v2` (384-dim, local) |
-| **Chunks** | 3,040 from 250 markdown pages (500 characters, 50 overlap). About 40% are repeats, partly because some pages were saved under both http and https |
+| **Chunks** | 1,783 from 250 markdown pages (500 characters, 50 overlap), each stored once |
 | **Vector store** | ChromaDB (persistent) + FAISS pickle fallback |
 | **LLM** | Groq `llama-3.1-8b-instant` (free tier) |
 | **Trick refusal** | 5/5 in the saved test |
 | **Mean latency** | 5.2s (Groq free tier variable; p95 = 9.5s) |
 | **Answer rate** | 21 of 25 answerable questions; 3 refused, 1 hit a rate limit |
-| **Answer correctness** | Not scored yet |
+| **Answer correctness** | Not scored yet. The saved answers, refusals and latency were recorded before repeated chunks were removed |
 | **Retrieval quality** | 26/30 questions cosine score > 0.50; contact queries score 0.816 |
 
 ---
@@ -139,7 +139,7 @@ streamlit run streamlit_app.py
 
 **Rebuild vector index** (if `data/vector_db/` is missing):
 ```bash
-python src/rag/ingest.py
+python -m src.rag.ingest
 ```
 
 **Run the tests:**
