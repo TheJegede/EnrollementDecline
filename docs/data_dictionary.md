@@ -13,13 +13,14 @@ Documents every field across the four data streams used by the project. All sour
 
 ## NCES Digest tables
 
-Each `.xls` file is a multi-row-header pivot. Use `pd.read_excel(..., header=None)` and slice headers manually.
+Each file is a multi-row-header pivot. Use `pd.read_excel(..., header=None)` and slice headers manually.
 
 | File | Title | Key columns (logical) |
 |---|---|---|
-| `tabn219.10.xls` | High school graduates, by state | year, state, public/private, count |
+| `tabn219.10.xlsx` | High school graduates through 2022–23 (2024 edition; years between counts are NCES estimates) | school year, count |
+| `tabn219.10_projected.xlsx` | Same table, 2023 edition, with NCES projections through 2031–32 | school year, count |
 | `tabn302.10.xls` | Recent high school completers and their enrollment in college, by sex and race/ethnicity | year, sex, race, completer count, enrolled count |
-| `tabn303.10.xls` | Total fall enrollment in degree-granting postsecondary institutions, by attendance status, sex, and age | year, attendance status, sex, age band, count |
+| `tabn303.10.xlsx` | Total fall enrollment in degree-granting postsecondary institutions, actual counts through 2023 (2024 edition) | year, total |
 
 Phase 2 forecasting parses these into a tidy `data/processed/` long-form CSV (year, segment, value).
 
@@ -153,4 +154,4 @@ Calibration is performed by bisecting the logit intercept until the empirical po
 
 Allowed domains: `admission.asu.edu`, `students.asu.edu`, `tuition.asu.edu`, `asu.edu`. Crawl is BFS one-hop deep from `ASU_SEED_URLS`. Robots.txt enforced via custom Disallow parser. 1 req/sec throttle. Default cap: 250 pages, files <200 chars dropped.
 
-Phase 4 chunks each markdown file into ~500-token passages with 50-token overlap, embeds with `all-MiniLM-L6-v2`, and persists to ChromaDB at `data/vector_db/`.
+Phase 4 chunks each markdown file into passages of up to 500 characters with 50 characters of overlap, embeds with `all-MiniLM-L6-v2`, and persists to ChromaDB at `data/vector_db/`.

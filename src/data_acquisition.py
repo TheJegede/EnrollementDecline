@@ -23,10 +23,12 @@ USER_AGENT = (
 )
 
 NCES_TABLES = {
-    # 219.10: high school graduates by state — d22
-    "tabn219.10.xls": "https://nces.ed.gov/programs/digest/d22/tables/xls/tabn219.10.xls",
-    # 303.10: enrollment projections — only published in d21 latest
-    "tabn303.10.xls": "https://nces.ed.gov/programs/digest/d21/tables/xls/tabn303.10.xls",
+    # 219.10: high school graduates through 2022-23
+    "tabn219.10.xlsx": "https://nces.ed.gov/programs/digest/d24/tables/xls/tabn219.10.xlsx",
+    # 219.10 (2023 edition): last one with NCES projections, through 2031-32
+    "tabn219.10_projected.xlsx": "https://nces.ed.gov/programs/digest/d23/tables/xls/tabn219.10.xlsx",
+    # 303.10: total fall enrollment, actual counts through 2023
+    "tabn303.10.xlsx": "https://nces.ed.gov/programs/digest/d24/tables/xls/tabn303.10.xlsx",
     # 302.10: enrollment by age — d22
     "tabn302.10.xls": "https://nces.ed.gov/programs/digest/d22/tables/xls/tabn302.10.xls",
 }

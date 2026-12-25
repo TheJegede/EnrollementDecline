@@ -12,7 +12,7 @@
 
 ## The Problem
 
-The US higher education system faces a structural enrollment crisis. The number of 18-year-olds peaked in 2025 and will decline for a decade — the "demographic cliff" institutions have been anticipating since 2012. At the same time, the composition of the applicant pool is shifting rapidly: White enrollment is projected to fall 38% by 2035 while Hispanic, Asian, and multiracial enrollment grows. Institutions that recruited the same way in 2025 as they did in 2015 will see class sizes shrink.
+US colleges are losing students. Fall enrollment fell from 21.0 million in 2010 to 19.0 million in 2023, and NCES projects that high school graduates will peak at 3.87 million in 2025 and drop to 3.58 million by 2032. The mix is changing too: from 2018 to 2023, White enrollment fell 11% while Hispanic enrollment grew 10%.
 
 This project builds a proof-of-concept AI system demonstrating how enrollment management teams can respond: forecast demand by segment, prioritize outreach to the highest-yield leads, and deploy a 24/7 chatbot to handle admissions inquiries at scale.
 
@@ -22,7 +22,7 @@ This project builds a proof-of-concept AI system demonstrating how enrollment ma
 
 ```
 NCES / IPEDS data ──► src/forecasting.py ────────────────────────────┐
-                      SARIMA + Prophet → 2035 projections            │
+                      Damped trend + benchmarks → 2035 projections   │
                                                                       ▼
 data/synthetic/    ──► src/lead_model.py  ──► models/lead_scoring.pkl ► streamlit_app.py
 applicants.csv     ──► src/yield_model.py ──► models/yield_pred.pkl  ► pages/ (5 views)
@@ -39,16 +39,29 @@ data/corpus/       ──► src/rag/ingest.py  ──► data/vector_db/       
 
 ### Module 1 — Demographic Forecasting
 
-Projects US college enrollment and high school graduate populations to 2035 by race/ethnicity and census region.
+Projects national college enrollment and high school graduates to 2035, with illustrative trends by race/ethnicity.
 
 | | |
 |--|--|
-| **Models** | SARIMA (winner) vs Prophet (benchmark) |
-| **Training** | 1980–2017 NCES data |
-| **Hold-out** | 2018–2023 |
-| **MAPE** | **3.9%** (SARIMA) · Prophet over-predicts (extrapolates 1980–2017 growth) |
-| **Output** | `data/output/forecasts.csv` — projections with 80% + 95% CI to 2035 |
-| **Key finding** | White enrollment −38%, Hispanic +8%, Asian +16%, TwoOrMore +23% by 2035 |
+| **Model** | Damped trend: the average change over the last three years, fading by 20% a year |
+| **Benchmarks** | Repeating the last value, SARIMA, Prophet |
+| **Data** | NCES actual enrollment 1980–2023 |
+| **Output** | `data/output/forecasts.csv` with 80% and 95% ranges, `forecast_metrics.json` |
+| **Forecast** | About 19.1M students in 2035, 80% range 14.5M–23.6M |
+
+| Error (MAPE) on total enrollment | 2018–2023, trained to 2017 | Average over 27 start years |
+|---|---|---|
+| **Damped trend** | **2.2%** | **5.0%** |
+| Repeat the last value | 3.6% | 5.6% |
+| SARIMA | 7.5% | 5.9% |
+| Prophet | 17.1% | not run |
+
+**How to read this:**
+- The gain over repeating the last value is modest, and the range is wide.
+- The trend settings were chosen on the 27-start-year test, which includes 2018–2023, so both scores are slightly flattering.
+- The model extends recent enrollment. It does not account for the coming drop in high school graduates, which NCES projects separately (shown on the dashboard).
+
+**Race/ethnicity:** the dashboard extends 2018–2022 in a straight line to 2035. For White enrollment that gives −39%, but anywhere from −34% to −47% depending on the years used. Treat it as an illustration, not a forecast.
 
 ### Module 2 — Lead & Yield Prediction
 
@@ -64,10 +77,10 @@ Two XGBoost classifiers covering the two highest-value decision points in the en
 | **Calibration** | Platt scaling on held-out val set | Platt scaling on held-out val set |
 | **Explainability** | Top-3 SHAP features per prediction | Top-3 SHAP features per prediction |
 
-*LR outperforms XGBoost on both models — expected: synthetic data has a linear logit DGP. In production with real non-linear feature interactions, XGBoost would likely dominate.*
+**These scores describe synthetic data only.** Logistic regression already scores about as high as the data allows: a model that knew the exact formula behind the data would reach 0.665 (lead) and 0.715 (yield). Over 20 random splits, the yield score averages 0.70. The dashboard shows the XGBoost scores.
 
 **Bias audit (mandatory):**
-- Lead model: `first_gen_flag` flagged — DI ratio 0.74 (below 0.80 threshold). Mitigated by lowering decision threshold 0.50 → 0.47 for first-gen applicants. Parity gap: 2.6pp → 0.1pp.
+- Lead model: `first_gen_flag` flagged — DI ratio 0.74 (below 0.80 threshold). A cutoff of 0.47 instead of 0.50 for first-gen applicants, chosen on the validation set, cut the test-set parity gap from 2.6pp to 0.1pp. **It was tested but is not applied** to the published scores or the dashboard.
 - Yield model: `income_band` flagged as causal (higher aid package → higher enrollment probability), not proxy bias. No mitigation applied — removing income_band would degrade model utility.
 
 ### Module 3 — RAG Admissions Chatbot
@@ -77,20 +90,20 @@ Retrieval-augmented chatbot answering admissions FAQs grounded in an institution
 | | |
 |--|--|
 | **Embedding** | `all-MiniLM-L6-v2` (384-dim, local) |
-| **Chunks** | 3,040 from 250 markdown pages (500-token, 50-token overlap) |
+| **Chunks** | 3,040 from 250 markdown pages (500 characters, 50 overlap). About 40% are repeats, partly because some pages were saved under both http and https |
 | **Vector store** | ChromaDB (persistent) + FAISS pickle fallback |
 | **LLM** | Groq `llama-3.1-8b-instant` (free tier) |
-| **Trick refusal** | **5/5 (100%)** — never hallucinated outside corpus |
+| **Trick refusal** | 5/5 in the saved test |
 | **Mean latency** | 5.2s (Groq free tier variable; p95 = 9.5s) |
+| **Answer rate** | 21 of 25 answerable questions; 3 refused, 1 hit a rate limit |
+| **Answer correctness** | Not scored yet |
 | **Retrieval quality** | 26/30 questions cosine score > 0.50; contact queries score 0.816 |
 
 ---
 
-## Simulated Business Impact
+## What the Lead Model Adds
 
-At a 5,000-applicant institution, improving yield prediction accuracy by 3 percentage points translates to approximately **150 additional enrollments per year**. At $30,000 average tuition, that represents **$4.5M in annual tuition revenue** — before accounting for room, board, and multi-year retention effects.
-
-The lead scoring model's ability to identify the top 8% of leads (score ≥ 50) allows recruitment staff to concentrate outreach effort on the ~4,000 highest-conversion prospects rather than blanketing all 50,000 leads uniformly.
+On held-out synthetic leads, 57% of the top-scoring 8% go on to apply, against 30% of all leads. That top 8% contains about 15% of everyone who applies. There is no revenue estimate: it would need real admissions data and a test of whether outreach changes decisions.
 
 ---
 
@@ -99,7 +112,7 @@ The lead scoring model's ability to identify the top 8% of leads (score ≥ 50) 
 | Category | Tool |
 |----------|------|
 | Dashboard | Streamlit 1.39 |
-| Forecasting | Prophet · statsmodels SARIMA |
+| Forecasting | NumPy damped trend · statsmodels SARIMA · Prophet |
 | ML modeling | scikit-learn · XGBoost · imbalanced-learn (SMOTE) |
 | Explainability | SHAP (TreeExplainer) |
 | RAG pipeline | sentence-transformers · ChromaDB · LangChain text splitter · Groq API |
@@ -129,6 +142,11 @@ streamlit run streamlit_app.py
 python src/rag/ingest.py
 ```
 
+**Run the tests:**
+```bash
+pytest
+```
+
 **Retrain ML models:**
 ```bash
 jupyter nbconvert --to notebook --execute notebooks/03_lead_scoring.ipynb --inplace
@@ -141,14 +159,14 @@ jupyter nbconvert --to notebook --execute notebooks/04_yield_prediction.ipynb --
 
 ```
 data/
-  raw/nces/          NCES Digest .xls tables (gitignored large IPEDS zips)
+  raw/nces/          NCES Digest tables (gitignored large IPEDS zips)
   synthetic/         applicants.csv — 50k rows, IPEDS-calibrated yield rates
   corpus/            250 ASU admissions pages as markdown
   vector_db/         ChromaDB store (rebuild with src/rag/ingest.py)
   output/            forecasts.csv, *_predictions.csv, calibration PNGs, eval CSV
 
 src/
-  forecasting.py     Prophet + SARIMA training + forecasting
+  forecasting.py     Damped trend, benchmarks, backtest and forecasts
   lead_model.py      Lead scoring training + inference
   yield_model.py     Yield prediction training + inference
   data_synthesis.py  Synthetic applicant generator (calibrated to IPEDS)
@@ -166,6 +184,7 @@ notebooks/
 models/              lead_scoring.pkl · yield_prediction.pkl
 pages/               1_Forecasting · 2_Lead_Scoring · 3_Yield_Prediction
                      4_Chatbot · 5_Model_Performance
+tests/               forecast, class size and chatbot-rate checks
 docs/
   data_dictionary.md
   model_cards/       lead_scoring · yield_prediction · forecasting
@@ -180,7 +199,7 @@ docs/
 - All demographic data is public-domain (NCES, IPEDS — US government works).
 - Applicant data is **fully synthetic** — no real PII. Generation logic in `src/data_synthesis.py` and `notebooks/01_data_acquisition.ipynb`.
 - Chatbot corpus is a public scrape of Arizona State University's admissions website for portfolio demonstration purposes. Institution name is redacted in public deployment. No internal or restricted data used.
-- Bias audit is not optional — both ML models must pass fairness checks before dashboard display.
+- Neither ML model passes every fairness check: the lead model is flagged on first-gen status and the yield model on income band.
 
 ## License
 

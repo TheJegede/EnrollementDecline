@@ -48,13 +48,13 @@ view_sorted = view.sort_values("lead_score", ascending=False)
 # ── KPI row ──────────────────────────────────────────────────────────────────
 total_leads = len(df)
 filtered_leads = len(view)
-high_priority = (view["lead_score"] >= 70).sum()
+high_priority = (view["lead_score"] >= 50).sum()
 actual_conversion = view["inquired_to_applied"].mean() if "inquired_to_applied" in view.columns else None
 
 col1, col2, col3, col4 = st.columns(4)
 col1.metric("Total leads", f"{total_leads:,}")
 col2.metric("Filtered leads", f"{filtered_leads:,}")
-col3.metric("High priority (score ≥ 70)", f"{high_priority:,}")
+col3.metric("High priority (score ≥ 50)", f"{high_priority:,}")
 if actual_conversion is not None:
     col4.metric("Actual conversion rate", f"{actual_conversion:.1%}")
 
@@ -71,8 +71,8 @@ with col_a:
         labels={"lead_score": "Lead Score", "count": "Count"},
         title="Lead Score Distribution (filtered view)",
     )
-    fig.add_vline(x=70, line_dash="dash", line_color="#dc2626",
-                  annotation_text="Priority threshold (70)", annotation_position="top right",
+    fig.add_vline(x=50, line_dash="dash", line_color="#dc2626",
+                  annotation_text="Priority threshold (50)", annotation_position="top right",
                   annotation_font_size=10)
     fig.update_layout(height=350, showlegend=False)
     st.plotly_chart(fig, use_container_width=True)
@@ -80,7 +80,7 @@ with col_a:
 with col_b:
     st.markdown("**Score bands**")
     bands = pd.cut(view["lead_score"], bins=[0, 30, 50, 70, 100],
-                   labels=["Low (0–30)", "Medium (30–50)", "High (50–70)", "Priority (70–100)"])
+                   labels=["Low (0–30)", "Medium (30–50)", "High (50–70)", "Very high (70–100)"])
     band_counts = bands.value_counts().sort_index()
     for band, count in band_counts.items():
         pct = count / len(view) * 100 if len(view) > 0 else 0

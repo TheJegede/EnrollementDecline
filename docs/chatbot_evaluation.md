@@ -8,6 +8,8 @@ Evaluated in `notebooks/07_rag_evaluation.ipynb` — 30 questions, Groq llama-3.
 |--------|--------|--------|
 | Total questions | 30 | — |
 | Trick refusal rate | **100%** (5/5) | 100% |
+| Answer rate | 21/25 answerable questions (3 refused, 1 rate-limit error) | — |
+| Answer correctness | Not scored | — |
 | Mean latency | 5.20s | <3s |
 | Median latency | 6.12s | — |
 | p95 latency | 9.47s | — |
@@ -51,6 +53,8 @@ Trick questions and "admissions" category show lower retrieval scores (0.40–0.
 
 ## Known Limitations
 
+- Q12 (history of ASU) was refused although a history page is in the corpus
+- About 40% of the 3,040 chunks are repeats, partly because some pages were saved under both http and https
 - Corpus scraped from public ASU site — no internal admissions data (specific deadlines, GPA cutoffs)
 - Low retrieval scores for admissions-specific queries → consider supplementing corpus with admissions FAQ pages
 - Latency exceeds 3s target on Groq free tier; use query caching for production
